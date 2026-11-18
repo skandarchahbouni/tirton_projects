@@ -1,9 +1,12 @@
 """
 Vector addition: out[i] = x[i] + y[i]
 
-1. Plain Python reference (the "pseudo code")
-2. Triton GPU kernel
-3. Test comparing the two against PyTorch
+1. Triton GPU kernel
+2. Test comparing against PyTorch
+
+The vector is split into blocks of BLOCK_SIZE elements; each "program" (pid)
+handles one block, and all programs run in parallel on the GPU. A mask guards
+the last, partial block.
 """
 
 import torch
@@ -12,41 +15,7 @@ import triton.language as tl
 
 
 # ---------------------------------------------------------------------------
-# 1. Plain Python version (reference / pseudo code)
-# ---------------------------------------------------------------------------
-def vector_add_python(x, y):
-    """Sequential version: one element per loop iteration."""
-    assert len(x) == len(y)
-    n = len(x)
-    out = [0] * n
-    for i in range(n):
-        out[i] = x[i] + y[i]
-    return out
-
-
-def vector_add_python_blocked(x, y, BLOCK_SIZE=4):
-    """
-    Same computation, but structured the way Triton thinks about it:
-    the vector is split into blocks, and each "program" (pid) handles one block.
-    On the GPU, all blocks run in parallel instead of in this outer loop.
-    """
-    n = len(x)
-    out = [0] * n
-    num_programs = (n + BLOCK_SIZE - 1) // BLOCK_SIZE  # ceil(n / BLOCK_SIZE)
-
-    for pid in range(num_programs):              # <- the GPU runs these in parallel
-        block_start = pid * BLOCK_SIZE
-        offsets = [block_start + j for j in range(BLOCK_SIZE)]
-        mask = [off < n for off in offsets]      # guard the last, partial block
-
-        for off, m in zip(offsets, mask):        # <- Triton does this as one vector op
-            if m:
-                out[off] = x[off] + y[off]
-    return out
-
-
-# ---------------------------------------------------------------------------
-# 2. Triton version
+# 1. Triton version
 # ---------------------------------------------------------------------------
 @triton.jit
 def vector_add_kernel(
@@ -86,16 +55,9 @@ def vector_add_triton(x: torch.Tensor, y: torch.Tensor, BLOCK_SIZE: int = 1024) 
 
 
 # ---------------------------------------------------------------------------
-# 3. Test
+# 2. Test
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # Python versions
-    a = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
-    b = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100]
-    print("python        :", vector_add_python(a, b))
-    print("python blocked:", vector_add_python_blocked(a, b, BLOCK_SIZE=4))
-
-    # Triton version
     if torch.cuda.is_available():
         torch.manual_seed(0)
         size = 98_432  # deliberately not a multiple of BLOCK_SIZE

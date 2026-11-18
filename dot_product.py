@@ -1,9 +1,13 @@
 """
 Dot product (a vector reduction): result = sum_i x[i] * y[i]
 
-1. Plain Python reference (the "pseudo code")
-2. Triton GPU kernels (two ways to combine per-block results)
-3. Test comparing against PyTorch
+1. Triton GPU kernels (two ways to combine per-block results)
+2. Test comparing against PyTorch
+
+Unlike vector add, the outputs of the blocks are NOT independent:
+every block contributes to the same single number. So it's two stages:
+  stage 1: each program (pid) reduces its block to ONE partial sum
+  stage 2: combine the partial sums into the final result
 """
 
 import torch
@@ -12,49 +16,7 @@ import triton.language as tl
 
 
 # ---------------------------------------------------------------------------
-# 1. Plain Python version (reference / pseudo code)
-# ---------------------------------------------------------------------------
-def dot_python(x, y):
-    """Sequential version: one running sum."""
-    assert len(x) == len(y)
-    acc = 0
-    for i in range(len(x)):
-        acc += x[i] * y[i]
-    return acc
-
-
-def dot_python_blocked(x, y, BLOCK_SIZE=4):
-    """
-    Same computation, structured the way Triton does it.
-
-    Unlike vector add, the outputs of the blocks are NOT independent:
-    every block contributes to the same single number. So it's two stages:
-      stage 1: each program (pid) reduces its block to ONE partial sum
-      stage 2: combine the partial sums into the final result
-    """
-    n = len(x)
-    num_programs = (n + BLOCK_SIZE - 1) // BLOCK_SIZE
-    partials = [0] * num_programs
-
-    # Stage 1 - on the GPU these programs run in parallel
-    for pid in range(num_programs):
-        block_start = pid * BLOCK_SIZE
-        offsets = [block_start + j for j in range(BLOCK_SIZE)]
-        mask = [off < n for off in offsets]
-
-        # load with mask: out-of-bounds lanes become 0, so they don't affect the sum
-        xs = [x[off] if m else 0 for off, m in zip(offsets, mask)]
-        ys = [y[off] if m else 0 for off, m in zip(offsets, mask)]
-
-        products = [a * b for a, b in zip(xs, ys)]  # elementwise, like vector add
-        partials[pid] = sum(products)               # in-block reduction (tl.sum)
-
-    # Stage 2 - combine the per-block results
-    return sum(partials)
-
-
-# ---------------------------------------------------------------------------
-# 2. Triton version
+# 1. Triton version
 # ---------------------------------------------------------------------------
 
 # Option A: each program writes its partial sum, the host (or a 2nd kernel) sums them.
@@ -120,14 +82,9 @@ def dot_triton_atomic(x: torch.Tensor, y: torch.Tensor, BLOCK_SIZE: int = 1024) 
 
 
 # ---------------------------------------------------------------------------
-# 3. Test
+# 2. Test
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    a = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
-    b = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100]
-    print("python        :", dot_python(a, b))                       # 3850
-    print("python blocked:", dot_python_blocked(a, b, BLOCK_SIZE=4))  # 3850
-
     if torch.cuda.is_available():
         torch.manual_seed(0)
         size = 98_432  # deliberately not a multiple of BLOCK_SIZE
